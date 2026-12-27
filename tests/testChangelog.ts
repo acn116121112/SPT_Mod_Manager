@@ -115,7 +115,8 @@ check(
   translateBackendMessage("Couldn't load the changelog: sp-mod.com returned 503 for the changelog.", "pt-BR"),
   "Não foi possível carregar o changelog: sp-mod.com respondeu 503 ao pedir o changelog."
 );
-check("outros idiomas veem o inglês", translateBackendMessage("Couldn't load the changelog: x didn't respond.", "de"), "Couldn't load the changelog: x didn't respond.");
+check("de traduz prefixo e detalhe conhecido", translateBackendMessage("Couldn't load the changelog: x didn't respond.", "de"), "Änderungsprotokoll konnte nicht geladen werden: x hat nicht geantwortet.");
+check("en continua vendo o inglês original", translateBackendMessage("Couldn't load the changelog: x didn't respond.", "en"), "Couldn't load the changelog: x didn't respond.");
 
 console.log(`\n${ok} ok, ${fail} falha(s)`);
 if (fail) process.exit(1);

@@ -1002,7 +1002,7 @@ export default function App() {
         fromCache: result.fromCache
       }
     ]);
-    setTimeout(() => setDownloadQueue((prev) => prev.filter((q) => q.id !== id)), status === "error" ? 6000 : 3000);
+    setTimeout(() => setDownloadQueue((prev) => prev.filter((q) => q.id !== id)), status === "error" ? 8000 : 4000);
   }
 
   function pushQueueItem(name: string): string {
@@ -1023,7 +1023,7 @@ export default function App() {
       () => {
         setDownloadQueue((prev) => prev.filter((q) => q.id !== id));
       },
-      success ? 3000 : 6000
+      success ? 4000 : 8000
     );
   }
   function formatBytes(bytes: number): string {
@@ -1673,7 +1673,6 @@ export default function App() {
       const result = await installArchiveWithConfirmFlow(window.modManagerAPI.installModFromPath(filePath));
       if (result.success) successCount++;
       markQueueDone(queueId, result.success, tMsg(result.message), result.message);
-      pushToast(tMsg(result.message), result.success, result.message);
     }
     setLoading(false);
     if (successCount > 0) {
@@ -2519,7 +2518,6 @@ export default function App() {
     const previousKeys = new Set(mods.map(selectionKey));
     const result = await instalarAtualizacao(u);
     setUpdatingModName(null);
-    if (!result.cancelled) pushToast(tMsg(result.message), result.success, result.message);
     if (result.success) {
       // A etiqueta antiga fala da versão que acabou de sair do disco.
       forgetForgeStatus([u.name]);
@@ -2599,7 +2597,6 @@ export default function App() {
       window.modManagerAPI.installForgeMod(queueId, link, nome, registro, opts?.after ?? [])
     );
     registrarFimDownload(queueId, nome, result);
-    if (!result.cancelled) pushToast(tMsg(result.message), result.success, result.message);
     return result.success;
   }
 
@@ -3058,8 +3055,8 @@ export default function App() {
                 {/* Arquivo local (arrastado ou escolhido): não tem download, só instalação. */}
                 {item.status === "active" && <div className="queue-item-status">{t("queue.installing")}</div>}
                 {item.status === "done" && (
-                  <div className="queue-item-status queue-status-done-text">
-                    ✔ {t("queue.done")}
+                  <div className="queue-item-status queue-status-done-text" title={item.message}>
+                    ✔ {item.message ?? t("queue.done")}
                     {item.fromCache && <span className="queue-from-cache"> · {t("queue.fromCache")}</span>}
                   </div>
                 )}

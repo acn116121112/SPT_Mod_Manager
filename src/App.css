@@ -1227,6 +1227,7 @@ h2 {
 .queue-item-status {
   font-size: 11px;
   color: var(--text-dim);
+  overflow-wrap: anywhere;
 }
 
 .queue-status-done-text {

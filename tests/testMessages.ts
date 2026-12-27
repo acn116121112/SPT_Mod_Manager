@@ -4,8 +4,9 @@
  * Issue #6: um usuário em inglês recebeu "Couldn't reach Forge: sp-mod.com
  * (oficial) respondeu 414 URI Too Long em vez de JSON". O backend falava
  * português e uma regra traduzia cada frase conhecida; a do lerJson nunca ganhou
- * regra, e vazou em PT. Agora o backend fala inglês e as regras só traduzem pro
- * português. Mensagem sem regra cai em inglês, que qualquer um lê.
+ * regra, e vazou em PT. Agora o backend fala inglês (o que vai no relato de erro)
+ * e a UI traduz na exibição: pt-BR pelas funções pt e zh/ru/fr/ja/de pelo mapa
+ * bmsg.*. Mensagem sem regra ou detalhe técnico desconhecido cai em inglês.
  *
  * O primeiro bloco é uma trava: se alguém escrever mensagem nova em português no
  * backend, este teste quebra antes de chegar num usuário.
@@ -93,11 +94,17 @@ const casos: [string, string][] = [
 for (const [en, pt] of casos) check(en, translateBackendMessage(en, "pt-BR"), pt);
 
 // ---------------------------------------------------------------------------
-console.log("\nos outros idiomas veem o texto do backend");
+console.log("\nidiomas com mapa bmsg.* traduzem mensagens comuns; en segue no ingles");
 // ---------------------------------------------------------------------------
-for (const lang of ["en", "ru", "zh-CN", "ja", "fr", "de"] as const) {
-  check(`${lang} recebe o ingles intacto`, translateBackendMessage("Mod removed.", lang), "Mod removed.");
-}
+check("en recebe o ingles intacto", translateBackendMessage("Mod removed.", "en"), "Mod removed.");
+check("zh-CN traduz mensagem comum", translateBackendMessage("Mod removed.", "zh-CN"), "模组已移除。");
+check("ru traduz mensagem comum", translateBackendMessage("Mod removed.", "ru"), "Мод удалён.");
+check("fr traduz mensagem comum", translateBackendMessage("Mod removed.", "fr"), "Mod supprimé.");
+check("ja traduz mensagem comum", translateBackendMessage("Mod removed.", "ja"), "MODを削除しました。");
+check("de traduz mensagem comum", translateBackendMessage("Mod removed.", "de"), "Mod entfernt.");
+check("aninhado traduz prefixo e detalhe conhecido em zh-CN", translateBackendMessage("Error installing: Invalid temporary path.", "zh-CN"), "安装出错：临时路径无效。");
+check("mensagem sem mapa cai em ingles em zh-CN", translateBackendMessage("Something totally unmapped happened.", "zh-CN"), "Something totally unmapped happened.");
+check("prefixo traduzido com detalhe tecnico desconhecido em ingles", translateBackendMessage("Couldn't check for updates: HTTP 414 custom-body", "zh-CN"), "无法检查更新：HTTP 414 custom-body");
 
 // ---------------------------------------------------------------------------
 console.log("\no caso da issue #6");
