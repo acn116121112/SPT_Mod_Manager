@@ -28,13 +28,63 @@ import { ClientLoader, ClientSptEffect, ModInfo, ModType, RegistryEntry, ModList
 // instância — pulando pastas pesadas (user/mods, BepInEx, database) que não
 // têm esse arquivo e só deixariam a busca lenta à toa. A pasta "database"
 // também é onde mora um OUTRO core.json (de bots), que não é o que queremos.
-function findCoreJson(sptPath: string): any | undefined {
+const coreJsonCache = new Map<string, { corePath: string; mtimeMs: number; size: number; data: any }>();
+const exeVersionCache = new Map<string, { mtimeMs: number; size: number; version: string | undefined }>();
+
+const CORE_JSON_CANDIDATE_RELPATHS = [
+  ["SPT_Data", "Server", "configs", "core.json"],
+  ["SPT_Data", "configs", "core.json"],
+  ["SPT_Runtime", "SPT_Data", "configs", "core.json"],
+  ["SPT_Runtime", "SPT_Data", "Server", "configs", "core.json"],
+  ["Server", "SPT_Data", "Server", "configs", "core.json"],
+  ["SPT", "SPT_Data", "Server", "configs", "core.json"],
+  ["SPT", "SPT_Data", "configs", "core.json"]
+] as const;
+
+function readExeProductVersionCached(exePath: string): string | undefined {
+  const key = process.platform === "win32" ? exePath.toLowerCase() : exePath;
+  try {
+    const st = fs.statSync(exePath);
+    if (!st.isFile()) return undefined;
+    const cached = exeVersionCache.get(key);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      return cached.version;
+    }
+    const version = readExeProductVersion(exePath);
+    exeVersionCache.set(key, { mtimeMs: st.mtimeMs, size: st.size, version });
+    return version;
+  } catch {
+    exeVersionCache.delete(key);
+    return undefined;
+  }
+}
+
+function findCoreJson(sptPath: string, serverRoot?: string): any | undefined {
+  const cacheKey = `${sptPath}|${serverRoot ?? ""}`;
+  const cached = coreJsonCache.get(cacheKey);
+  if (cached) {
+    try {
+      const st = fs.statSync(cached.corePath);
+      if (st.isFile() && st.mtimeMs === cached.mtimeMs && st.size === cached.size) {
+        return cached.data;
+      }
+    } catch {
+      coreJsonCache.delete(cacheKey);
+    }
+  }
+
   const IGNORED_DIRS = new Set(["user", "bepinex", "database", "node_modules", ".git"]);
   const MAX_DEPTH = 5;
 
   function tryReadCore(corePath: string): any | undefined {
     try {
-      return JSON.parse(fs.readFileSync(corePath, "utf-8"));
+      const st = fs.statSync(corePath);
+      if (!st.isFile()) return undefined;
+      const data = JSON.parse(fs.readFileSync(corePath, "utf-8"));
+      if (data) {
+        coreJsonCache.set(cacheKey, { corePath, mtimeMs: st.mtimeMs, size: st.size, data });
+      }
+      return data;
     } catch {
       return undefined;
     }
@@ -64,11 +114,23 @@ function findCoreJson(sptPath: string): any | undefined {
     return undefined;
   }
 
-  return search(sptPath, 0);
+  const roots = [serverRoot, sptPath].filter((r): r is string => Boolean(r));
+  const uniqueRoots = [...new Set(roots)];
+  for (const root of uniqueRoots) {
+    for (const rel of CORE_JSON_CANDIDATE_RELPATHS) {
+      const data = tryReadCore(path.join(root, ...rel));
+      if (data) return data;
+    }
+  }
+  for (const root of uniqueRoots) {
+    const found = search(root, 0);
+    if (found) return found;
+  }
+  return undefined;
 }
 
-export function detectSptVersion(sptPath: string): string | undefined {
-  const core = findCoreJson(sptPath);
+export function detectSptVersion(sptPath: string, serverRoot?: string): string | undefined {
+  const core = findCoreJson(sptPath, serverRoot);
   if (!core) return undefined;
   if (typeof core.sptVersion === "string") return `SPT ${core.sptVersion}`;
   if (typeof core.akiVersion === "string") return `SPT ${core.akiVersion}`;
@@ -86,7 +148,7 @@ export function detectSptVersion(sptPath: string): string | undefined {
 // SPT 4.0+ que não expõem mais esse campo, retorna undefined de propósito —
 // melhor pedir pro usuário informar do que mandar algo errado pro Forge.
 export function detectSptSemver(sptPath: string, serverRoot?: string): string | undefined {
-  const core = findCoreJson(sptPath);
+  const core = findCoreJson(sptPath, serverRoot);
   if (typeof core?.sptVersion === "string") return core.sptVersion;
   if (typeof core?.akiVersion === "string") return core.akiVersion;
 
@@ -100,7 +162,7 @@ export function detectSptSemver(sptPath: string, serverRoot?: string): string | 
   for (const root of [serverRoot, sptPath]) {
     if (!root) continue;
     for (const exe of SERVER_EXE_CANDIDATES) {
-      const version = readExeProductVersion(path.join(root, exe));
+      const version = readExeProductVersionCached(path.join(root, exe));
       if (version) return version;
     }
   }
@@ -109,7 +171,7 @@ export function detectSptSemver(sptPath: string, serverRoot?: string): string | 
   for (const root of [serverRoot, sptPath]) {
     if (!root) continue;
     for (const dll of SERVER_VERSION_DLLS) {
-      const version = readExeProductVersion(path.join(root, dll));
+      const version = readExeProductVersionCached(path.join(root, dll));
       if (version) return version;
     }
   }
@@ -1002,31 +1064,154 @@ export function alvoDoPlugin(referencias: Referencia[]): Pick<DllModMetadata, "s
   };
 }
 
-export function readDllModMetadata(dllPath: string, lado: LadoDoMod = "auto"): DllModMetadata {
+const DLL_META_CACHE_FILE = "dll-meta-cache.json";
+// Subir a versão sempre que o formato de DllModMetadata ou a regra de leitura mudar.
+const DLL_META_CACHE_VERSION = 4;
+
+interface DllMetaCacheEntry {
+  schemaVersion: number;
+  mtimeMs: number;
+  size: number;
+  marker: boolean;
+  meta: DllModMetadata;
+}
+
+interface DllMetaCacheContext {
+  filePath: string;
+  entries: Record<string, DllMetaCacheEntry>;
+  seenKeys: Set<string>;
+  dirty: boolean;
+}
+
+function dllCacheKey(dllPath: string, lado: LadoDoMod): string {
+  const resolved = path.resolve(dllPath);
+  const norm = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  return `${norm}::${lado}`;
+}
+
+function loadDllMetaCache(clientRoot: string): DllMetaCacheContext {
+  const filePath = path.join(getMetaDir(clientRoot), DLL_META_CACHE_FILE);
+  const entries: Record<string, DllMetaCacheEntry> = {};
+  try {
+    if (fs.existsSync(filePath)) {
+      const raw = JSON.parse(fs.readFileSync(filePath, "utf-8"));
+      if (raw && raw.version === DLL_META_CACHE_VERSION && raw.entries && typeof raw.entries === "object") {
+        for (const [k, v] of Object.entries(raw.entries as Record<string, unknown>)) {
+          if (!v || typeof v !== "object") continue;
+          const entry = v as Partial<DllMetaCacheEntry>;
+          if (
+            entry.schemaVersion === DLL_META_CACHE_VERSION &&
+            typeof entry.mtimeMs === "number" &&
+            typeof entry.size === "number" &&
+            typeof entry.marker === "boolean" &&
+            entry.meta &&
+            typeof entry.meta === "object"
+          ) {
+            entries[k] = entry as DllMetaCacheEntry;
+          }
+        }
+      }
+    }
+  } catch {
+    // Cache corrompido ou ilegível nunca impede a leitura real dos DLLs.
+  }
+  return { filePath, entries, seenKeys: new Set<string>(), dirty: false };
+}
+
+function saveDllMetaCache(cache: DllMetaCacheContext, pruneUnseen: boolean) {
+  if (pruneUnseen) {
+    for (const key of Object.keys(cache.entries)) {
+      if (!cache.seenKeys.has(key)) {
+        delete cache.entries[key];
+        cache.dirty = true;
+      }
+    }
+  }
+  if (!cache.dirty) return;
+  try {
+    fs.mkdirSync(path.dirname(cache.filePath), { recursive: true });
+    gravarJsonAtomico(cache.filePath, {
+      version: DLL_META_CACHE_VERSION,
+      entries: cache.entries
+    });
+    cache.dirty = false;
+  } catch {
+    // Falha ao persistir cache não pode quebrar scanMods nem detectConflicts.
+  }
+}
+
+function calcularDllModMetadata(buffer: Buffer, lado: LadoDoMod): DllModMetadata {
+  if (buffer.length < 2 || buffer[0] !== 0x4d || buffer[1] !== 0x5a) return {}; // não é PE ("MZ")
+
+  // Primeiro o leitor exato. Se o assembly é legível e não declara nada, o de
+  // client por texto só acharia os atributos genéricos de qualquer DLL (foi
+  // assim que o SAIN.Preset.Shared virou "mod"): sobra tentar o bloco com
+  // rótulos do servidor, que não se confunde com outra coisa.
+  const lido = lerAssembly(buffer);
+  if (lido) return metadataDoAssembly(lido, lado) ?? parseServerModMetadata(extractUtf16Strings(buffer)) ?? {};
+
+  // Ilegível como .NET (ofuscado, cortado): o leitor por texto de antes.
+  const meta = parseModMetadataFromStrings(extractUtf16Strings(buffer), extractAsciiStrings(buffer), lado);
+
+  // BepInDependency é atributo do BepInEx, então só faz sentido no client — e
+  // precisa do buffer, não das strings extraídas (ver parseClientDependencies).
+  // Só complementa: se o bloco ModMetadata do server já trouxe dependência,
+  // aquela é a declaração canônica e fica.
+  if (lado !== "server" && !meta.dependencies) {
+    const { dependencies, opcionais } = parseClientDependencies(buffer);
+    if (dependencies.length > 0) meta.dependencies = dependencies;
+    if (opcionais.length > 0) meta.optionalDependencies = opcionais;
+  }
+  return meta;
+}
+
+/** Lê o DLL uma única vez (ou só faz statSync em cache quente) e reaproveita meta + marcador de prioridade. */
+function lerDllComCache(dllPath: string, lado: LadoDoMod, cache?: DllMetaCacheContext): { meta: DllModMetadata; marker: boolean } {
+  const key = cache ? dllCacheKey(dllPath, lado) : "";
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(dllPath);
+  } catch {
+    return { meta: {}, marker: false };
+  }
+  if (cache) {
+    const hit = cache.entries[key];
+    if (
+      hit &&
+      hit.schemaVersion === DLL_META_CACHE_VERSION &&
+      hit.mtimeMs === st.mtimeMs &&
+      hit.size === st.size &&
+      typeof hit.marker === "boolean"
+    ) {
+      cache.seenKeys.add(key);
+      return { meta: hit.meta, marker: hit.marker };
+    }
+  }
+
   try {
     const buffer = fs.readFileSync(dllPath);
-    if (buffer.length < 2 || buffer[0] !== 0x4d || buffer[1] !== 0x5a) return {}; // não é PE ("MZ")
-
-    // Primeiro o leitor exato. Se o assembly é legível e não declara nada, o de
-    // client por texto só acharia os atributos genéricos de qualquer DLL (foi
-    // assim que o SAIN.Preset.Shared virou "mod"): sobra tentar o bloco com
-    // rótulos do servidor, que não se confunde com outra coisa.
-    const lido = lerAssembly(buffer);
-    if (lido) return metadataDoAssembly(lido, lado) ?? parseServerModMetadata(extractUtf16Strings(buffer)) ?? {};
-
-    // Ilegível como .NET (ofuscado, cortado): o leitor por texto de antes.
-    const meta = parseModMetadataFromStrings(extractUtf16Strings(buffer), extractAsciiStrings(buffer), lado);
-
-    // BepInDependency é atributo do BepInEx, então só faz sentido no client — e
-    // precisa do buffer, não das strings extraídas (ver parseClientDependencies).
-    // Só complementa: se o bloco ModMetadata do server já trouxe dependência,
-    // aquela é a declaração canônica e fica.
-    if (lado !== "server" && !meta.dependencies) {
-      const { dependencies, opcionais } = parseClientDependencies(buffer);
-      if (dependencies.length > 0) meta.dependencies = dependencies;
-      if (opcionais.length > 0) meta.optionalDependencies = opcionais;
+    const meta = calcularDllModMetadata(buffer, lado);
+    const marker = buffer.includes("BepInPlugin") || buffer.includes("get_ModGuid") || buffer.includes(MODGUID_UTF16);
+    if (cache) {
+      cache.entries[key] = {
+        schemaVersion: DLL_META_CACHE_VERSION,
+        mtimeMs: st.mtimeMs,
+        size: st.size,
+        marker,
+        meta
+      };
+      cache.seenKeys.add(key);
+      cache.dirty = true;
     }
-    return meta;
+    return { meta, marker };
+  } catch {
+    return { meta: {}, marker: false };
+  }
+}
+
+export function readDllModMetadata(dllPath: string, lado: LadoDoMod = "auto", cache?: DllMetaCacheContext): DllModMetadata {
+  try {
+    return lerDllComCache(dllPath, lado, cache).meta;
   } catch {
     return {};
   }
@@ -1070,14 +1255,14 @@ function metadataDeBiblioteca(dll: string, lado: LadoDoMod): MetadataDoMod {
   return versao && versao !== "1.0.0" && versao !== "0.0.0" ? { version: versao } : {};
 }
 
-function readModMetadata(modPath: string, lado: LadoDoMod = "auto"): MetadataDoMod {
+function readModMetadata(modPath: string, lado: LadoDoMod = "auto", cache?: DllMetaCacheContext): MetadataDoMod {
   try {
     if (!fs.existsSync(modPath)) return {};
 
     // Client mod pode ser uma .dll solta, sem pasta própria.
     if (!fs.statSync(modPath).isDirectory()) {
       if (!modPath.toLowerCase().endsWith(".dll")) return {};
-      const meta = readDllModMetadata(modPath, lado);
+      const meta = readDllModMetadata(modPath, lado, cache);
       return meta.guid || meta.version ? resumoDoDll(meta) : metadataDeBiblioteca(modPath, lado);
     }
 
@@ -1101,20 +1286,18 @@ function readModMetadata(modPath: string, lado: LadoDoMod = "auto"): MetadataDoM
     const nomeDaPasta = path.basename(modPath).toLowerCase();
     const prioridade = (dll: string): number => {
       if (path.basename(dll).slice(0, -4).toLowerCase() === nomeDaPasta) return 0;
-      try {
-        const b = fs.readFileSync(dll);
-        return b.includes("BepInPlugin") || b.includes("get_ModGuid") || b.includes(MODGUID_UTF16) ? 1 : 2;
-      } catch {
-        return 2;
-      }
+      return lerDllComCache(dll, lado, cache).marker ? 1 : 2;
     };
+    // prioridade() já passa por lerDllComCache para todos os DLLs da pasta: registra
+    // todos em seenKeys (o break abaixo não pode fazer a poda apagar DLLs irmãos) e
+    // deixa meta pronta em cache para o loop não reler nenhum arquivo.
     const ordenados = findFilesRecursive(modPath, ".dll")
       .map((dll) => ({ dll, ordem: prioridade(dll) }))
       .sort((a, b) => a.ordem - b.ordem);
     let principal: DllModMetadata | undefined;
     for (const { dll, ordem } of ordenados) {
       if (principal && (!principal.clientLoader || ordem === 2)) break;
-      const meta = readDllModMetadata(dll, lado);
+      const meta = readDllModMetadata(dll, lado, cache);
       if (!meta.version && !meta.guid) continue;
       if (!principal) principal = meta;
       // Pacote com um plugin pra cada geração do SPT: cada jogo carrega o seu,
@@ -1665,6 +1848,16 @@ export function compatibilidadeComSpt(
 }
 
 export function detectConflicts(clientRoot: string, serverRoot: string): ConflictReport {
+  const dllCache = loadDllMetaCache(clientRoot);
+  try {
+    return detectConflictsInterno(clientRoot, serverRoot, dllCache);
+  } finally {
+    // detectConflicts só visita uma parte dos mods: nunca poda entradas de desabilitados.
+    saveDllMetaCache(dllCache, false);
+  }
+}
+
+function detectConflictsInterno(clientRoot: string, serverRoot: string, dllCache: DllMetaCacheContext): ConflictReport {
   const clientFileConflicts: { fileName: string; mods: string[] }[] = [];
   const dllOwners = new Map<string, Set<string>>();
 
@@ -1700,7 +1893,7 @@ export function detectConflicts(clientRoot: string, serverRoot: string): Conflic
       // Antes isso olhava só o package.json — que mods 4.0 não trazem mais, já que os
       // metadados migraram pra dentro do assembly. Ou seja, a checagem não detectava
       // duplicata nenhuma numa instalação 4.0.
-      const metadata = readModMetadata(path.join(serverDir, entry.name), "server");
+      const metadata = readModMetadata(path.join(serverDir, entry.name), "server", dllCache);
       const identity = metadata.guid ?? metadata.declaredName;
       if (!identity) continue;
       if (!nameOwners.has(identity)) nameOwners.set(identity, new Set());
@@ -1719,7 +1912,7 @@ export function detectConflicts(clientRoot: string, serverRoot: string): Conflic
   if (fs.existsSync(clientDir)) {
     for (const entry of fs.readdirSync(clientDir, { withFileTypes: true })) {
       if (isProtectedClientEntry(entry.name)) continue;
-      const meta = readModMetadata(path.join(clientDir, entry.name), "client");
+      const meta = readModMetadata(path.join(clientDir, entry.name), "client", dllCache);
       if (!meta.guid) continue;
       if (!clientGuidOwners.has(meta.guid)) clientGuidOwners.set(meta.guid, new Set());
       clientGuidOwners.get(meta.guid)!.add(entry.name);
@@ -1819,6 +2012,15 @@ export function removerPatcherDoServidor(serverRoot: string, guid: string | unde
 }
 
 export function scanMods(clientRoot: string, serverRoot: string): ModInfo[] {
+  const dllCache = loadDllMetaCache(clientRoot);
+  try {
+    return scanModsInterno(clientRoot, serverRoot, dllCache);
+  } finally {
+    saveDllMetaCache(dllCache, true);
+  }
+}
+
+function scanModsInterno(clientRoot: string, serverRoot: string, dllCache: DllMetaCacheContext): ModInfo[] {
   const registry = loadRegistry(clientRoot);
   const registryIds = new Set(registry.map((r) => r.id));
   const aliases = loadAliases(clientRoot);
@@ -1842,7 +2044,7 @@ export function scanMods(clientRoot: string, serverRoot: string): ModInfo[] {
     // O type já diz de que lado o mod está, então o parser de client nunca roda
     // num DLL de server (ver o comentário do LadoDoMod). "hybrid" fica em "auto":
     // nesse caso o mod tem as duas metades e qualquer um dos dois pode acertar.
-    const metadata = modPath ? readModMetadata(modPath, type === "server" || type === "client" ? type : "auto") : {};
+    const metadata = modPath ? readModMetadata(modPath, type === "server" || type === "client" ? type : "auto", dllCache) : {};
     // Busca por id + tipo: com Wedge servidor e Wedge cliente no registro, procurar só
     // pelo id devolveria a entrada errada pra uma das duas linhas.
     const registryEntry = registry.find((r) => r.id === id && r.type === type);

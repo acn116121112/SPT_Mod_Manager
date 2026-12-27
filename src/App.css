@@ -1714,6 +1714,19 @@ i'm bad making CSS ( REALLY BAD ), so i just ask Claude to make it for me a lot 
   line-height: 1;
 }
 
+.gear-button.is-refreshing {
+  animation: gear-spin 0.8s linear infinite;
+}
+
+@keyframes gear-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .settings-backdrop {
   justify-content: flex-end;
   align-items: stretch;

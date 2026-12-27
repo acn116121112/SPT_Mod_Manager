@@ -1785,10 +1785,16 @@ export default function App() {
     if (refreshing) return;
     setRefreshing(true);
     try {
-      const lista = await refreshMods();
-      setLaunchTargets(await window.modManagerAPI.getLaunchTargets());
+      const [lista, targets] = await Promise.all([
+        refreshMods(),
+        window.modManagerAPI.getLaunchTargets()
+      ]);
+      setLaunchTargets(targets);
       await carregarPerfis();
       pushToast(t("toast.listRefreshed", { count: lista.length }), true);
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      pushToast(t("toast.refreshFailed"), false, raw);
     } finally {
       setRefreshing(false);
     }
@@ -3132,11 +3138,12 @@ export default function App() {
                 ▶ {t("header.startLauncher")}
               </button>
               <button
-                className="gear-button"
+                className={refreshing ? "gear-button is-refreshing" : "gear-button"}
                 onClick={() => void handleRefresh()}
                 disabled={refreshing}
                 title={t("header.refreshTitle")}
                 aria-label={t("header.refresh")}
+                aria-busy={refreshing}
               >
                 ⟳
               </button>

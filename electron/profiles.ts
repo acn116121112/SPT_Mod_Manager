@@ -207,8 +207,12 @@ function modDoScan(m: ModInfo): ProfileMod {
   };
 }
 
-/** O estado atual da instância, como perfil. */
-export function snapshotProfile(clientRoot: string, serverRoot: string, base: { id: string; name: string }): ModProfile {
+export function snapshotProfile(
+  clientRoot: string,
+  serverRoot: string,
+  base: { id: string; name: string },
+  preScannedMods?: ModInfo[]
+): ModProfile {
   const links: Record<string, ProfileLink> = {};
   for (const [pasta, entrada] of Object.entries(loadForgeMatchCache(clientRoot))) {
     const fontes = Object.keys(entrada.manual ?? {});
@@ -218,11 +222,12 @@ export function snapshotProfile(clientRoot: string, serverRoot: string, base: { 
     if (Object.keys(ids).length === 0) continue;
     links[pasta] = entrada.version ? { ids, version: entrada.version } : { ids };
   }
+  const mods = preScannedMods ?? scanMods(clientRoot, serverRoot);
   return {
     id: base.id,
     name: base.name,
     updatedAt: new Date().toISOString(),
-    mods: scanMods(clientRoot, serverRoot).map(modDoScan),
+    mods: mods.map(modDoScan),
     aliases: loadAliases(clientRoot),
     categories: loadCustomCategories(clientRoot),
     links
@@ -231,7 +236,11 @@ export function snapshotProfile(clientRoot: string, serverRoot: string, base: { 
 
 // ---------- arquivo de perfis ----------
 
-function lerArquivo(clientRoot: string, serverRoot: string): ProfilesFile {
+function lerArquivo(
+  clientRoot: string,
+  serverRoot: string,
+  preScannedMods?: ModInfo[]
+): { dados: ProfilesFile; createdDefault: boolean } {
   const file = arquivoPerfis(clientRoot);
   try {
     if (fs.existsSync(file)) {
@@ -243,7 +252,7 @@ function lerArquivo(clientRoot: string, serverRoot: string): ProfilesFile {
       }
       if (profiles.length > 0) {
         const active = profiles.some((p) => p.id === bruto.active) ? bruto.active : profiles[0].id;
-        return { active, profiles };
+        return { dados: { active, profiles }, createdDefault: false };
       }
     }
   } catch {
@@ -251,7 +260,13 @@ function lerArquivo(clientRoot: string, serverRoot: string): ProfilesFile {
   }
   // Primeira vez (ou arquivo perdido): o estado atual vira o perfil "Default".
   // Nada no disco muda; é só dar nome ao que já existe.
-  return { active: DEFAULT_ID, profiles: [snapshotProfile(clientRoot, serverRoot, { id: DEFAULT_ID, name: DEFAULT_NAME })] };
+  return {
+    dados: {
+      active: DEFAULT_ID,
+      profiles: [snapshotProfile(clientRoot, serverRoot, { id: DEFAULT_ID, name: DEFAULT_NAME }, preScannedMods)]
+    },
+    createdDefault: true
+  };
 }
 
 function gravarArquivo(clientRoot: string, dados: ProfilesFile) {
@@ -261,11 +276,11 @@ function gravarArquivo(clientRoot: string, dados: ProfilesFile) {
 }
 
 /** Atualiza a foto do perfil ativo com o estado atual. */
-function fotografarAtivo(clientRoot: string, serverRoot: string, dados: ProfilesFile) {
+function fotografarAtivo(clientRoot: string, serverRoot: string, dados: ProfilesFile, preScannedMods?: ModInfo[]) {
   const i = dados.profiles.findIndex((p) => p.id === dados.active);
   if (i < 0) return;
   const atual = dados.profiles[i];
-  dados.profiles[i] = snapshotProfile(clientRoot, serverRoot, { id: atual.id, name: atual.name });
+  dados.profiles[i] = snapshotProfile(clientRoot, serverRoot, { id: atual.id, name: atual.name }, preScannedMods);
 }
 
 function resumo(p: ModProfile): ProfileSummary {
@@ -278,10 +293,28 @@ function resumo(p: ModProfile): ProfileSummary {
   };
 }
 
-export function listProfiles(clientRoot: string, serverRoot: string): { active: string; profiles: ProfileSummary[] } {
-  const dados = lerArquivo(clientRoot, serverRoot);
-  // O ativo é mostrado com o estado de agora, não com a última foto.
-  fotografarAtivo(clientRoot, serverRoot, dados);
+export function listProfiles(
+  clientRoot: string,
+  serverRoot: string,
+  preScannedMods?: ModInfo[]
+): { active: string; profiles: ProfileSummary[] } {
+  const { dados, createdDefault } = lerArquivo(clientRoot, serverRoot, preScannedMods);
+  if (preScannedMods) {
+    const enabledCount = preScannedMods.filter((m) => m.enabled).length;
+    const now = new Date().toISOString();
+    return {
+      active: dados.active,
+      profiles: dados.profiles.map((p) =>
+        p.id === dados.active
+          ? { id: p.id, name: p.name, updatedAt: now, modCount: preScannedMods.length, enabledCount }
+          : resumo(p)
+      )
+    };
+  }
+  // O ativo é mostrado com o estado de agora, não com a última foto (se já não acabou de ser criado).
+  if (!createdDefault) {
+    fotografarAtivo(clientRoot, serverRoot, dados);
+  }
   return { active: dados.active, profiles: dados.profiles.map(resumo) };
 }
 
@@ -292,11 +325,14 @@ export function listProfiles(clientRoot: string, serverRoot: string): { active: 
 export function createProfile(clientRoot: string, serverRoot: string, nome: string): { success: boolean; message: string; id?: string } {
   const limpo = nomeLimpo(nome);
   if (!limpo) return { success: false, message: "Enter a name for the profile." };
-  const dados = lerArquivo(clientRoot, serverRoot);
-  fotografarAtivo(clientRoot, serverRoot, dados);
+  const scanned = scanMods(clientRoot, serverRoot);
+  const { dados, createdDefault } = lerArquivo(clientRoot, serverRoot, scanned);
+  if (!createdDefault) {
+    fotografarAtivo(clientRoot, serverRoot, dados, scanned);
+  }
   const id = novoId();
   const final = nomeUnico(limpo, dados.profiles);
-  dados.profiles.push(snapshotProfile(clientRoot, serverRoot, { id, name: final }));
+  dados.profiles.push(snapshotProfile(clientRoot, serverRoot, { id, name: final }, scanned));
   dados.active = id;
   gravarArquivo(clientRoot, dados);
   return { success: true, message: `Mod profile "${final}" created.`, id };
@@ -305,7 +341,7 @@ export function createProfile(clientRoot: string, serverRoot: string, nome: stri
 export function renameProfile(clientRoot: string, serverRoot: string, id: string, nome: string): { success: boolean; message: string } {
   const limpo = nomeLimpo(nome);
   if (!limpo) return { success: false, message: "Enter a name for the profile." };
-  const dados = lerArquivo(clientRoot, serverRoot);
+  const { dados } = lerArquivo(clientRoot, serverRoot);
   const perfil = dados.profiles.find((p) => p.id === id);
   if (!perfil) return { success: false, message: "Mod profile not found." };
   perfil.name = nomeUnico(limpo, dados.profiles, id);
@@ -314,7 +350,7 @@ export function renameProfile(clientRoot: string, serverRoot: string, id: string
 }
 
 export function deleteProfile(clientRoot: string, serverRoot: string, id: string): { success: boolean; message: string } {
-  const dados = lerArquivo(clientRoot, serverRoot);
+  const { dados } = lerArquivo(clientRoot, serverRoot);
   // O ativo é o estado atual: apagar ele não teria o que "desaplicar".
   if (id === dados.active) return { success: false, message: "Switch to another mod profile before deleting this one." };
   const perfil = dados.profiles.find((p) => p.id === id);
@@ -412,7 +448,7 @@ export function applyProfile(clientRoot: string, serverRoot: string, perfil: Mod
 }
 
 export function switchProfile(clientRoot: string, serverRoot: string, id: string): SwitchResult {
-  const dados = lerArquivo(clientRoot, serverRoot);
+  const { dados } = lerArquivo(clientRoot, serverRoot);
   const alvo = dados.profiles.find((p) => p.id === id);
   if (!alvo) return { success: false, message: "Mod profile not found.", missing: [], disabled: [], failed: [] };
   // Guarda como o perfil atual está ANTES de aplicar o outro: é o "salvar sozinho".
@@ -446,7 +482,7 @@ export interface ProfileExport {
 }
 
 export function exportProfile(clientRoot: string, serverRoot: string, id?: string): ProfileExport | null {
-  const dados = lerArquivo(clientRoot, serverRoot);
+  const { dados } = lerArquivo(clientRoot, serverRoot);
   fotografarAtivo(clientRoot, serverRoot, dados);
   const perfil = dados.profiles.find((p) => p.id === (id ?? dados.active));
   if (!perfil) return null;
@@ -480,8 +516,11 @@ export function importProfile(
   const mods = (b.mods as unknown[]).map(validaProfileMod).filter((m): m is ProfileMod => m !== null);
   if (mods.length === 0) return { success: false, message: "This file doesn't look like a mod list exported by this app." };
 
-  const dados = lerArquivo(clientRoot, serverRoot);
-  fotografarAtivo(clientRoot, serverRoot, dados);
+  const noDisco = scanMods(clientRoot, serverRoot);
+  const { dados, createdDefault } = lerArquivo(clientRoot, serverRoot, noDisco);
+  if (!createdDefault) {
+    fotografarAtivo(clientRoot, serverRoot, dados, noDisco);
+  }
   const nomeBase = nomeLimpo(b.profileName) || nomeLimpo(path.basename(nomeArquivo).replace(/\.json$/i, "")) || "Imported";
   const nome = nomeUnico(nomeBase, dados.profiles);
   const perfil: ModProfile = {
@@ -496,7 +535,6 @@ export function importProfile(
   dados.profiles.push(perfil);
   gravarArquivo(clientRoot, dados);
 
-  const noDisco = scanMods(clientRoot, serverRoot);
   const presentes = new Set(noDisco.map((m) => membroDe(perfil, m)).filter((m): m is ProfileMod => !!m));
   const missingCount = new Set(mods.filter((m) => !presentes.has(m)).map((m) => m.name)).size;
   return {

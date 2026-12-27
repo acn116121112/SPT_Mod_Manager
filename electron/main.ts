@@ -13,13 +13,11 @@ import Store from "electron-store";
 import {
   resolveSptInstance,
   hasServerExe,
-  scanMods,
   installModFromArchive,
   toggleMod,
   uninstallMod,
   setModAlias,
   resolveModPath,
-  detectConflicts,
   detectSptVersion,
   detectSptSemver,
   setModSource,
@@ -62,6 +60,7 @@ import {
   resolveVersionDownloadLink,
   SEVEN_ZIP_MISSING_MESSAGE
 } from "./modManager";
+import { scanModsAsync, detectConflictsAsync, invalidateScanCache, shutdownScanWorker } from "./scanRunner";
 import { CACHE_DEFAULT_GB, CACHE_LIMIT_OPTIONS_GB, GB } from "./downloadCache";
 import { DownloadQueue, MAX_DOWNLOADS_OPTIONS } from "./downloadQueue";
 import { instalarSeparado, finalizarSeparado, instalandoAgora, esperarInstalacoes } from "./installRunner";
@@ -216,11 +215,30 @@ const filaDownloads = new DownloadQueue(maxDownloads(), (snapshot) => {
   mainWindow?.webContents.send("download-queue", snapshot);
 });
 
+// Toda mutação em pastas de mods (fila de downloads, instalação local, toggle,
+// reparo, addons, perfis) passa por este cadeado. Invalidar o snapshot de scan
+// aqui garante que nenhum handler novo esqueça de limpar o cache em memória.
+const executarExclusivo = filaDownloads.exclusive.bind(filaDownloads);
+filaDownloads.exclusive = <T>(fn: () => Promise<T> | T): Promise<T> =>
+  executarExclusivo(fn).then(
+    (resultado) => {
+      invalidateScanCache();
+      return resultado;
+    },
+    (err: unknown) => {
+      invalidateScanCache();
+      throw err;
+    }
+  );
+
 // A instalação roda num processo separado: a janela não trava com mod grande.
 configureInstaller(instalarSeparado);
 
 // Fechou com algo pausado ou baixando: o pedaço não fica jogado na pasta do SPT.
-app.on("will-quit", () => filaDownloads.shutdown());
+app.on("will-quit", () => {
+  filaDownloads.shutdown();
+  shutdownScanWorker();
+});
 
 // Fechar no meio de uma instalação deixaria o mod pela metade. Antes isso não
 // acontecia porque a janela ficava travada até acabar; agora o app espera.
@@ -392,6 +410,7 @@ ipcMain.handle("select-spt-folder", async () => {
   // desta tem que ser lida agora, não a de alguns segundos atrás.
   versaoSptMemo = null;
   escolherVersao(null);
+  invalidateScanCache();
   return {
     success: true,
     path: resolved.instance.clientRoot,
@@ -406,14 +425,15 @@ ipcMain.handle("select-spt-folder", async () => {
 });
 
 // --- IPC: mods ---
-ipcMain.handle("scan-mods", () => {
+ipcMain.handle("scan-mods", async () => {
   const sptPath = store.get("sptPath");
   if (!sptPath) return [];
   // A compatibilidade é calculada aqui (e não no scan) porque depende da versão do SPT
   // ESCOLHIDA pelo usuário, que o backend só conhece pelo store. Fazer aqui evita
   // duplicar a lógica de comparação de versão no processo de interface.
   const instanceVersion = versaoDoSpt();
-  return scanMods(sptPath, getServerRoot()!).map((mod) => ({
+  const mods = await scanModsAsync(sptPath, getServerRoot()!);
+  return mods.map((mod) => ({
     ...mod,
     ...compatibilidadeComSpt(mod, instanceVersion)
   }));
@@ -452,13 +472,13 @@ ipcMain.handle("save-custom-categories", (_event, custom: unknown) => {
 ipcMain.handle("get-spt-version", () => {
   const sptPath = store.get("sptPath");
   if (!sptPath) return undefined;
-  return detectSptVersion(sptPath);
+  return detectSptVersion(sptPath, getServerRoot() ?? undefined);
 });
 
-ipcMain.handle("detect-conflicts", () => {
+ipcMain.handle("detect-conflicts", async () => {
   const sptPath = store.get("sptPath");
   if (!sptPath) return { clientFileConflicts: [], duplicateServerNames: [] };
-  return detectConflicts(sptPath, getServerRoot()!);
+  return detectConflictsAsync(sptPath, getServerRoot()!);
 });
 
 ipcMain.handle("get-spt-semver", () => {
@@ -697,7 +717,8 @@ ipcMain.handle("fetch-mod-dependencies-batch", async (_event, chaves: string[]) 
   try {
     const sptPath = store.get("sptPath");
     if (!sptPath || !Array.isArray(chaves) || chaves.length === 0) return {};
-    const instalados = scanMods(sptPath, getServerRoot()!).map((m) => ({
+    const scanned = await scanModsAsync(sptPath, getServerRoot()!, { reuseRecentMs: 30_000 });
+    const instalados = scanned.map((m) => ({
       guid: m.guid,
       name: m.name,
       version: m.version,
@@ -713,7 +734,8 @@ ipcMain.handle("fetch-mod-dependencies", async (_event, modId: number | string, 
   try {
     const sptPath = store.get("sptPath");
     if (!sptPath) return [];
-    const instalados = scanMods(sptPath, getServerRoot()!).map((m) => ({
+    const scanned = await scanModsAsync(sptPath, getServerRoot()!, { reuseRecentMs: 30_000 });
+    const instalados = scanned.map((m) => ({
       guid: m.guid,
       name: m.name,
       version: m.version,
@@ -950,7 +972,9 @@ ipcMain.handle("set-manual-forge-match", async (_event, folderName: unknown, ref
   if (typeof folderName !== "string" || !folderName || folderName.length > 260) return { success: false, message: "Invalid mod." };
   if (typeof referencia !== "string" || referencia.length > 500) return { success: false, message: "Paste the mod's page address or its numeric id." };
   try {
-    return await setManualForgeMatch(sptPath, folderName, referencia, typeof versao === "string" ? versao : undefined);
+    const res = await setManualForgeMatch(sptPath, folderName, referencia, typeof versao === "string" ? versao : undefined);
+    invalidateScanCache();
+    return res;
   } catch (err) {
     return { success: false, message: err instanceof Error ? err.message : String(err) };
   }
@@ -961,13 +985,16 @@ ipcMain.handle("set-manual-version", (_event, folderName: unknown, versao: unkno
   if (!sptPath) return { success: false, message: "No SPT instance configured." };
   if (typeof folderName !== "string" || !folderName || folderName.length > 260) return { success: false, message: "Invalid mod." };
   if (typeof versao !== "string" || versao.length > 64) return { success: false, message: "Invalid mod." };
-  return setManualVersion(sptPath, folderName, versao);
+  const res = setManualVersion(sptPath, folderName, versao);
+  invalidateScanCache();
+  return res;
 });
 
 ipcMain.handle("clear-manual-forge-match", (_event, folderName: unknown) => {
   const sptPath = store.get("sptPath");
   if (!sptPath || typeof folderName !== "string" || !folderName) return { success: false };
   clearManualForgeMatch(sptPath, folderName);
+  invalidateScanCache();
   return { success: true };
 });
 
@@ -1006,10 +1033,12 @@ function semInstancia() {
   return { success: false, message: "No SPT instance configured." };
 }
 
-ipcMain.handle("list-profiles", () => {
+ipcMain.handle("list-profiles", async () => {
   const sptPath = store.get("sptPath");
   if (!sptPath) return { active: "", profiles: [] };
-  return listProfiles(sptPath, getServerRoot()!);
+  const serverRoot = getServerRoot()!;
+  const mods = await scanModsAsync(sptPath, serverRoot, { reuseRecentMs: 5000 });
+  return listProfiles(sptPath, serverRoot, mods);
 });
 
 ipcMain.handle("create-profile", (_event, nome: unknown) => {
