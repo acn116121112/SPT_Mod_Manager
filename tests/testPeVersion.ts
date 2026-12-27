@@ -49,6 +49,18 @@ check(
 );
 
 check(
+  "SPT.Server.exe 5.0.0 real: ProductVersion RELEASE vira 5.0.0",
+  readExeProductVersion(
+    fakeExe(
+      "server500.exe",
+      entry("FileVersion", "5.0.0.0"),
+      entry("ProductVersion", "5.0.0-RELEASE+abc123.20261222")
+    )
+  ),
+  "5.0.0"
+);
+
+check(
   "sem ProductVersion, cai no FileVersion e descarta o quarto campo",
   readExeProductVersion(fakeExe("so-file.exe", entry("FileVersion", "4.0.13.0"))),
   "4.0.13"

@@ -127,6 +127,8 @@ You can also post it in the comments on the [sp-mod.com page](https://sp-mod.com
 The catalogue comes from [sp-mod.com](https://sp-mod.com). The app is read-only toward it and needs no account or API key. Forge Alt was a second option until 0.8.x; it went offline, so it was removed, and mods installed through it stay linked to sp-mod.com (both used the same mod IDs).
 
 ### Recognizing installed mods
+See [SPT 5.0 support](docs/spt-5.0-support.md) for version detection, manual override rules, mod metadata and client/server compatibility details.
+
 SPT 4.x and 5.x mods declare an ID (`com.author.mod`), a version and their dependencies inside their DLL, and the app reads them from there. That ID is what links a mod on disk to the catalogue, and most mods are resolved in a single batched request. Mods without one fall back to name matching, and every hit is double-checked, because a wrong match is worse than none. Once found, the catalogue ID is cached, so later checks take seconds.
 
 For mods installed through the app, the version the source reported at install time wins over the one in the DLL: some authors forget to bump the number inside the DLL, which would otherwise show an update forever.

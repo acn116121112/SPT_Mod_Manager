@@ -128,6 +128,7 @@ class Assembly {
   private readonly linhas = new Array<number>(64).fill(0);
   private readonly inicio: number[] = [];
   private readonly largura: number[][] = [];
+  private donoPorMetodo: Map<number, number> | null = null;
   private readonly heapGrande: number;
 
   constructor(private readonly b: Buffer) {
@@ -297,18 +298,49 @@ class Assembly {
     return out;
   }
 
+  /** Namespace e nome da classe dona de um construtor MethodDef (atributo compilado no próprio DLL). */
+  private donoDeMetodo(metodo: number): [string, string] | null {
+    if (!this.donoPorMetodo) {
+      this.donoPorMetodo = new Map();
+      for (let t = 1; t <= this.linhas[T.TypeDef]; t++) {
+        const de = this.celula(T.TypeDef, t, 5);
+        const ate = t < this.linhas[T.TypeDef] ? this.celula(T.TypeDef, t + 1, 5) : this.linhas[T.MethodDef] + 1;
+        for (let m = de; m < ate; m++) this.donoPorMetodo.set(m, t);
+      }
+    }
+    const t = this.donoPorMetodo.get(metodo);
+    if (t === undefined) return null;
+    return [this.texto(T.TypeDef, t, 2), this.texto(T.TypeDef, t, 1)];
+  }
+
   /** Atributos do BepInEx aplicados no assembly: nome da classe e o blob de argumentos. */
   *atributosBepInEx(): Generator<{ nome: string; dados: Buffer }> {
     // O tipo do atributo se repete muito (todo método async tem um): guarda o nome.
+    // A chave é o token completo (tabela + linha): MethodDef e MemberRef podem ter o mesmo número de linha.
     const nomes = new Map<number, string>();
     for (let i = 1; i <= this.linhas[T.CustomAttribute]; i++) {
       const [tabela, linha] = this.codificado(T.CustomAttribute, i, 1);
-      if (tabela !== T.MemberRef) continue; // construtor definido no próprio DLL
-      let nome = nomes.get(linha);
+      const chave = tabela * 0x1000000 + linha;
+      let nome = nomes.get(chave);
       if (nome === undefined) {
-        const [dono, tipo] = this.codificado(T.MemberRef, linha, 0);
-        nome = dono === T.TypeRef && this.texto(T.TypeRef, tipo, 2) === "BepInEx" ? this.texto(T.TypeRef, tipo, 1) : "";
-        nomes.set(linha, nome);
+        nome = "";
+        if (tabela === T.MemberRef) {
+          const [dono, tipo] = this.codificado(T.MemberRef, linha, 0);
+          if (dono === T.TypeRef && this.texto(T.TypeRef, tipo, 2) === "BepInEx") {
+            nome = this.texto(T.TypeRef, tipo, 1);
+          }
+        } else if (tabela === T.MethodDef) {
+          // Atributo cuja classe está compilada dentro do próprio DLL (stubs de IL2CPP,
+          // código-fonte compartilhado): o construtor é um MethodDef e a dona é o TypeDef.
+          // O BepInEx oficial nomeia as classes BepInPlugin/BepInDependency; classes
+          // locais costumam usar o sufixo C# ...Attribute. Removemos o sufixo para unificar.
+          const dono = this.donoDeMetodo(linha);
+          if (dono && dono[0] === "BepInEx") {
+            const cls = dono[1];
+            nome = cls.endsWith("Attribute") ? cls.slice(0, -"Attribute".length) : cls;
+          }
+        }
+        nomes.set(chave, nome);
       }
       if (nome) yield { nome, dados: this.blob(T.CustomAttribute, i, 2) };
     }
