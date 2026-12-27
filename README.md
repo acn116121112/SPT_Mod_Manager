@@ -134,6 +134,9 @@ For mods installed through the app, the version the source reported at install t
 ### Load order
 SPT 4.x and 5.x mods handle their own load order, so the app doesn't rename folders or force any order. Older folders with a numeric prefix (`01_modname`) are still read and sorted correctly.
 
+### Portable copy inside an SPT folder
+If you run the packaged app from a subfolder of an SPT install (for example `<SPT>/mod-manager/` or directly from the SPT root), the first launch adopts that surrounding instance once: it points `sptPath`/`serverRoot` at it and clears any manual SPT version override left over from another instance. The app directory is remembered (`portableAutoPath`), so choosing a different SPT folder afterwards is never overwritten on the next launch. Only unpacked builds with a real server executable (`SPT.Server.exe` / `SPT.Server.Linux`) are adopted; development runs (`npm run electron:dev`) never auto-adopt.
+
 ### Files the app keeps in your SPT folder
 All of them live in `<SPT server folder>/user/spt-mod-manager/` (on SPT 4.1 and later, that's `SPT_Runtime/user/spt-mod-manager/`), so the root of your SPT folder stays clean. Versions up to 0.7.0 kept them in the root as `.spt-mod-manager-*.json`; they're moved automatically the first time 0.7.1 opens the instance.
 - `registry.json`: which mods the app installed, and what the source said about them

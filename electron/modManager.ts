@@ -1478,6 +1478,22 @@ export function resolveSptInstance(chosenPath: string): { instance: SptInstanceP
   return null;
 }
 
+/**
+ * Instância ao redor de uma pasta do app (ex.: <SPT>/mod-manager/).
+ * A pasta passada é testada primeiro (app direto na raiz do SPT) e depois a
+ * pasta mãe (app numa subpasta como mod-manager ou SPT-Mod-Manager). Só aceita
+ * instância com executável de servidor: evita adotar uma pasta qualquer que só
+ * tenha um 'user' solto. Usado só na adoção inicial de uma cópia portátil.
+ */
+export function findPortableInstance(appDir: string): SptInstancePaths | null {
+  const candidatas = [appDir, path.dirname(appDir)];
+  for (const candidata of candidatas) {
+    const r = resolveSptInstance(candidata);
+    if (r && hasServerExe(r.instance.serverRoot)) return r.instance;
+  }
+  return null;
+}
+
 // --- Arquivos de dados do app dentro da instância ---
 //
 // Até a 0.7.0 ficavam soltos na raiz do SPT (.spt-mod-manager-*.json), junto dos

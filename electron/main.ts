@@ -13,6 +13,7 @@ import Store from "electron-store";
 import {
   resolveSptInstance,
   hasServerExe,
+  findPortableInstance,
   installModFromArchive,
   toggleMod,
   uninstallMod,
@@ -72,6 +73,7 @@ const store = new Store<InstanceConfig>({
     serverRoot: null,
     sptVersionOverride: null,
     sptVersionOverrideFor: null,
+    portableAutoPath: null,
     forgeStatusCache: null,
     forgeCheckedAt: null,
     forgeCacheKey: null,
@@ -366,8 +368,40 @@ function avisarSeRodandoDeDentroDoArquivo() {
   });
 }
 
+/**
+ * Numa cópia portátil dentro de uma instância (ex.: <SPT>/mod-manager/), adota
+ * essa instância uma vez por pasta do app. Sem isso, quem já tinha escolhido
+ * outro SPT no mesmo electron-store abre a cópia nova apontando para o SPT
+ * antigo. A marca portableAutoPath impede que uma escolha manual posterior
+ * seja sobrescrita nas próximas aberturas.
+ */
+function adotarInstanciaPortatil() {
+  if (!app.isPackaged) return;
+  const pastaDoApp = path.dirname(process.execPath);
+  const instancia = findPortableInstance(pastaDoApp);
+  if (!instancia) return;
+  const norm = (p: string) => {
+    const r = path.resolve(p);
+    return process.platform === "win32" ? r.toLowerCase() : r;
+  };
+  const marca = norm(pastaDoApp);
+  if (store.get("portableAutoPath") === marca) return;
+
+  const atual = store.get("sptPath");
+  const mudou = !atual || norm(atual) !== norm(instancia.clientRoot);
+  store.set("portableAutoPath", marca);
+  store.set("serverRoot", instancia.serverRoot);
+  versaoSptMemo = null;
+  if (mudou) {
+    store.set("sptPath", instancia.clientRoot);
+    escolherVersao(null);
+    invalidateScanCache();
+  }
+}
+
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
+  adotarInstanciaPortatil();
   avisarSeRodandoDeDentroDoArquivo();
   ajustarRefererDasImagens();
   createWindow();

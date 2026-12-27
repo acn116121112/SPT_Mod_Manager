@@ -57,6 +57,7 @@ export interface InstanceConfig {
   serverRoot: string | null; // normalmente igual a sptPath; diferente só em instalações "divididas" (client numa pasta, server numa subpasta)
   sptVersionOverride: string | null;
   sptVersionOverrideFor: string | null; // versão instalada quando a escolha foi feita (ver escolhaAindaVale)
+  portableAutoPath?: string | null; // pasta do app onde a instância ao redor foi adotada uma vez
   forgeStatusCache: { name: string; status: "update" | "blocked" | "incompatible" | "info"; version?: string }[] | null;
   forgeCheckedAt: string | null;
   forgeCacheKey: string | null; // de que instância e versão do SPT são os dois campos acima
